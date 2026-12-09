@@ -218,7 +218,8 @@ static int add_pkg(Job *j, const NxTitle *t, int kind, uint64_t tid, uint32_t ve
     if (!(p->root = nx_node_new("", 0, 1))) { nx_err("out of memory"); return -1; }
     if (exefs) { char *nm = strdup("exefs"); if (!nm) { nx_err("out of memory"); return -1; } free(exefs->name); exefs->name = nm; if (!nx_node_add(p->root, exefs)) return -1; }
     if (romfs) { char *nm = strdup("romfs"); if (!nm) { nx_err("out of memory"); return -1; } free(romfs->name); romfs->name = nm; if (!nx_node_add(p->root, romfs)) return -1; }
-    if (kind == 0) strcpy(p->sel, "base"); else if (kind == 1) snprintf(p->sel, sizeof p->sel, "update/%u", ver); else snprintf(p->sel, sizeof p->sel, "addon/%016llx", (unsigned long long)tid);
+    if (kind < 2 && (tid & 0xF) && !nx_program_index) { if (kind == 0) snprintf(p->sel, sizeof p->sel, "program/%d/base", (int)(tid & 0xF)); else snprintf(p->sel, sizeof p->sel, "program/%d/update/%u", (int)(tid & 0xF), ver); }   // PEANUTS: program N
+    else if (kind == 0) strcpy(p->sel, "base"); else if (kind == 1) snprintf(p->sel, sizeof p->sel, "update/%u", ver); else snprintf(p->sel, sizeof p->sel, "addon/%016llx", (unsigned long long)tid);
     j->npk++; return 0;
 }
 
@@ -364,6 +365,7 @@ static int nx_threads_setting;   // nximport_set_threads
 void nximport_set_threads(int n) { nx_threads_setting = n; }
 static int nx_keep_base;   // nximport_set_keep_base
 void nximport_set_keep_base(int on) { nx_keep_base = on != 0; }
+void nximport_set_program(int index) { nx_program_index = index > 0 && index < 16 ? index : 0; }   // PEANUTS: a multi-program application's program N as a title of its own (title ID + N)
 static int thread_count(void) {
     int n = nx_threads_setting;
     if (n <= 0) { const char *e = getenv("NXIMPORT_THREADS"); if (e && *e) n = atoi(e); }
@@ -538,7 +540,7 @@ static int write_nup(Job *j, const char *out) {
     if (toc_size > (1ull << 31)) NX_FAIL("TOC too large");
     // sha map and the base file index
     j->shacap = 1024; while (j->shacap < 2 * j->nf) j->shacap *= 2; if (!(j->shamap = calloc(j->shacap, sizeof *j->shamap))) NX_FAIL("out of memory");
-    for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 0) {
+    for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 0 && !(j->pk[p].tid & 0xF)) {   // PEANUTS: program 0's base (base_share maps into j->base_rom)
         NxNode *r = nx_node_find(j->pk[p].root, "romfs"); uint32_t bcap = 0;
         if (r && collect_files(r, &j->basefiles, &j->nbase, &bcap)) goto out;
         if (j->nbase) qsort(j->basefiles, j->nbase, sizeof *j->basefiles, cmp_off);
@@ -603,7 +605,7 @@ int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, c
 
 int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inputs, const char *base_title_id, const NxTake *take,
                        void (*progress)(void *user, const char *step, long long done, long long total), void *user) {
-    Src *src = NULL; Job *j = NULL; int rc = -1; uint64_t base_tid;
+    Src *src = NULL, *psrc = NULL; Job *j = NULL; int rc = -1, nprog = 0; uint64_t base_tid;
     if (!nx_keys.loaded) { nx_err("keys not loaded (nximport_keys)"); return -1; }
     if (parse_tid(base_title_id, &base_tid)) { nx_err("bad base title id %s", base_title_id ? base_title_id : "(null)"); return -1; }
     if (n_inputs < 1 || !inputs) { nx_err("no inputs"); return -1; }
@@ -611,8 +613,21 @@ int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inpu
     for (int i = 0; i < n_inputs; i++) src[i].c.fd = -1;
     j->progress = progress; j->user = user;
     if (progress) progress(user, "probe", 0, 0);
+    nx_program_max = 0;
     for (int i = 0; i < n_inputs; i++) { if (nx_container_open(&src[i].c, inputs[i])) goto out; if (nx_container_titles(&src[i].c, &src[i].ts, &src[i].n)) goto out; }
     for (int i = 0; i < n_inputs; i++) j->cap += src[i].n;
+    // PEANUTS: a multi-program application (SONIC X SHADOW GENERATIONS: program 1 is Sonic Generations) has its other programs' NCAs in the same CNMTs, under
+    // their program index. Unless one program was asked for (nximport_set_program), they go into the same .nup as base and update packages of title ID + N
+    // (android/NUP.md, "Programs"): one import, one file, one game in the library
+    nprog = nx_program_index ? 0 : nx_program_max;
+    if (nprog && !(psrc = calloc((size_t)(nprog * n_inputs), sizeof *psrc))) { nx_err("out of memory"); goto out; }
+    for (int q = 1; q <= nprog; q++) for (int i = 0; i < n_inputs; i++) {
+        Src *s = &psrc[(q - 1) * n_inputs + i]; s->c.fd = -1;
+        nx_program_index = q; int bad = nx_container_titles(&src[i].c, &s->ts, &s->n); nx_program_index = 0;
+        if (bad) goto out;
+        for (int k = 0; k < s->n; k++) s->ts[k].c = &src[i].c;
+        j->cap += s->n;
+    }
     if (j->cap < 1) j->cap = 1;
     if (!(j->pk = calloc((size_t)j->cap, sizeof *j->pk)) || !(j->ncas = calloc((size_t)j->cap, sizeof *j->ncas)) || !(j->ncz = calloc((size_t)j->cap, sizeof *j->ncz)))
         NX_FAIL("out of memory");
@@ -645,7 +660,7 @@ int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inpu
         // update's base (nx_nca_set_base below), not a tree of its own
         int rom_tree = base_rom >= 0 && !base_prog->sec[base_rom].sparse;
         NxNode *romfs = rom_tree ? nx_romfs_tree(base_prog, base_rom) : NULL; if (rom_tree && !romfs) { nx_node_free(exefs); goto out; }
-        if (add_pkg(j, base, 0, base->title_id, base->version, exefs, romfs)) goto out;
+        if (add_pkg(j, base, 0, base->title_id + (uint64_t)nx_program_index, base->version, exefs, romfs)) goto out;   // PEANUTS: program N: the application's title ID + N
         j->base_rom = base_prog; j->base_rom_sec = base_rom;
     }
 
@@ -673,7 +688,7 @@ int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inpu
             }
             NxNode *exefs = ex >= 0 ? nx_pfs0_tree(pn, ex) : NULL; if (ex >= 0 && !exefs) goto out;
             NxNode *romfs = ro >= 0 ? nx_romfs_tree(pn, ro) : NULL; if (ro >= 0 && !romfs) { nx_node_free(exefs); goto out; }
-            if (add_pkg(j, t, 1, t->title_id, t->version, exefs, romfs)) goto out;
+            if (add_pkg(j, t, 1, t->title_id + (uint64_t)nx_program_index, t->version, exefs, romfs)) goto out;   // PEANUTS: program N
             j->pk[j->npk - 1].flags = base ? 0 : 1;
         } else {
             int dup = 0; for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 2 && j->pk[p].tid == t->title_id) dup = 1; if (dup) continue;
@@ -684,6 +699,36 @@ int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inpu
             if (add_pkg(j, t, 2, t->title_id, t->version, NULL, romfs)) goto out;
         }
     }
+    // PEANUTS: programs 1-N: each its base (title ID + N) and its updates (the update's title ID + N), its update's RomFS patched over its own base. The
+    // update the pick takes is the application's version, which every program of it has
+    for (int q = 1; q <= nprog; q++) {
+        const NxTitle *pb = NULL; NxNca *pp = NULL; int pr = -1;
+        for (int i = 0; i < n_inputs && !pb; i++) { Src *s = &psrc[(q - 1) * n_inputs + i]; for (int k = 0; k < s->n; k++) if (s->ts[k].kind == 0 && s->ts[k].title_id == base_tid && s->ts[k].program[0]) { pb = &s->ts[k]; break; } }
+        if (pb) {
+            if (!(pp = job_nca(j, pb, pb->program, pb->program_sha, pb->program_size))) goto out;
+            int ex = nx_nca_find_section(pp, NX_FS_PFS0); pr = nx_nca_find_section(pp, NX_FS_ROMFS);
+            NxNode *exefs = ex >= 0 ? nx_pfs0_tree(pp, ex) : NULL; if (ex >= 0 && !exefs) goto out;
+            int rom_tree = pr >= 0 && !pp->sec[pr].sparse;
+            NxNode *romfs = rom_tree ? nx_romfs_tree(pp, pr) : NULL; if (rom_tree && !romfs) { nx_node_free(exefs); goto out; }
+            if (add_pkg(j, pb, 0, base_tid + (uint64_t)q, pb->version, exefs, romfs)) goto out;
+        }
+        for (int i = 0; i < n_inputs; i++) { Src *s = &psrc[(q - 1) * n_inputs + i]; for (int k = 0; k < s->n; k++) {
+            const NxTitle *t = &s->ts[k];
+            if (t->app_id != base_tid || t->kind != 1 || !t->program[0] || !taken(take, t)) continue;
+            int dup = 0; for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 1 && j->pk[p].ver == t->version && j->pk[p].tid == t->title_id + (uint64_t)q) dup = 1; if (dup) continue;
+            NxNca *pn = job_nca(j, t, t->program, t->program_sha, t->program_size); if (!pn) goto out;
+            int ex = nx_nca_find_section(pn, NX_FS_PFS0), ro = nx_nca_find_section(pn, NX_FS_ROMFS);
+            if (ro >= 0 && pn->sec[ro].crypt_type == 4) {
+                if (!pp) NX_FAIL("the update v%u patches program %d's RomFS: the base %s must be among the inputs", t->version, q, base_title_id);
+                if (nx_nca_set_base(pn, ro, pr >= 0 ? pp : NULL, pr)) goto out;
+                if (!j->ncz[j->nncas - 1]) { char what[320]; title_what(t, what, sizeof what); if (nx_sec_verify(pn, ro, what)) goto out; }
+            }
+            NxNode *exefs = ex >= 0 ? nx_pfs0_tree(pn, ex) : NULL; if (ex >= 0 && !exefs) goto out;
+            NxNode *romfs = ro >= 0 ? nx_romfs_tree(pn, ro) : NULL; if (ro >= 0 && !romfs) { nx_node_free(exefs); goto out; }
+            if (add_pkg(j, t, 1, t->title_id + (uint64_t)q, t->version, exefs, romfs)) goto out;
+            j->pk[j->npk - 1].flags = pb ? 0 : 1;
+        } }
+    }
     { int ups = 0; for (int p = 0; p < j->npk; p++) ups += j->pk[p].kind == 1;
       if (take && take->update > 0 && !ups) NX_FAIL("the update v%lld that was picked is not in the game's files", take->update);
       // a sparse base (above) has no data of its own to start from
@@ -691,20 +736,20 @@ int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inpu
     if (!j->npk) NX_FAIL("nothing for %s in the inputs (no base, update or add-on with that application id)", base_title_id);
     // PEANUTS: leave the base package out when the newest update carries the whole game (nximport_set_keep_base). Its dump stays open: the update's
     // BKTR RomFS reads through it, and with no base package write_nup has no base files to share, so every update file is written from the patched image
-    if (!nx_keep_base) {
+    if (!nx_keep_base) for (int q = 0; q <= nprog; q++) {   // PEANUTS: for each program on its own
         int b = -1, nw = -1;
-        for (int p = 0; p < j->npk; p++) { if (j->pk[p].kind == 0) b = p; else if (j->pk[p].kind == 1 && (nw < 0 || j->pk[p].ver > j->pk[nw].ver)) nw = p; }
+        for (int p = 0; p < j->npk; p++) { if ((int)(j->pk[p].tid & 0xF) != q || j->pk[p].kind > 1) continue; if (j->pk[p].kind == 0) b = p; else if (nw < 0 || j->pk[p].ver > j->pk[nw].ver) nw = p; }
         NxNode *main = nw >= 0 ? nx_node_find(j->pk[nw].root, "exefs/main") : NULL, *npdm = nw >= 0 ? nx_node_find(j->pk[nw].root, "exefs/main.npdm") : NULL,
                *rom = nw >= 0 ? nx_node_find(j->pk[nw].root, "romfs") : NULL;
         if (b >= 0 && main && !main->is_dir && npdm && !npdm->is_dir && rom && rom->is_dir && rom->nkids) {
             nx_node_free(j->pk[b].root);
             memmove(&j->pk[b], &j->pk[b + 1], (size_t)(j->npk - b - 1) * sizeof *j->pk); j->npk--;
-            for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 1) j->pk[p].flags = 1;
+            for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 1 && (int)(j->pk[p].tid & 0xF) == q) j->pk[p].flags = 1;
         }
     }
     { int app = -1;   // the base carries the application's records, else the newest update (where dev.peanuts.ui.NupIcon looks next), else the first package
-      for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 0) { app = p; break; }
-      if (app < 0) for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 1 && (app < 0 || j->pk[p].ver > j->pk[app].ver)) app = p;
+      for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 0 && !(j->pk[p].tid & 0xF)) { app = p; break; }   // PEANUTS: program 0's
+      if (app < 0) for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 1 && !(j->pk[p].tid & 0xF) && (app < 0 || j->pk[p].ver > j->pk[app].ver)) app = p;
       if (app < 0) app = 0;
       for (int p = 0; p < j->npk; p++) if (pkg_meta(&j->pk[p], p == app)) goto out; }
     for (int p = 0; p < j->npk; p++) sum_sizes(j, j->pk[p].root);
@@ -723,6 +768,7 @@ fail:
         if (j->tmp[0] && !getenv("NXIMPORT_TMPDIR")) rmdir(j->tmp);   // the folder made for it, when empty (a folder of the caller's stays)
         free(j->dirs); free(j->files); free(j->pool); free(j->idx); free(j->shamap); free(j->basefiles); free(j);
     }
+    if (psrc) { for (int i = 0; i < nprog * n_inputs; i++) free(psrc[i].ts); free(psrc); }   // PEANUTS: their containers are src's
     if (src) { for (int i = 0; i < n_inputs; i++) { free(src[i].ts); nx_container_close(&src[i].c); } free(src); }
     nx_ncz_thread_done();
     atomic_store(&nx_stop, 0);   // a Stop ends this import only

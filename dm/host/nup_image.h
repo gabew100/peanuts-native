@@ -152,7 +152,11 @@ static romfs_img *nup_image_open(const char *spec, char *why, size_t wn) {
     const uint8_t *pool = toc + pool_off;
 
     // The package
-    int64_t pick = -1; uint32_t best_ver = 0; int want_kind = -1; uint64_t want_tid = 0; uint32_t want_ver = 0; int aoc = -1;
+    int64_t pick = -1; uint32_t best_ver = 0; int want_kind = -1; uint64_t want_tid = 0; uint32_t want_ver = 0; int aoc = -1, want_prog = 0;
+    // PEANUTS: program/<n>/base and program/<n>/update/<version>: program n of a multi-program application, base and update packages of title ID + n
+    // (android/NUP.md, Programs); base and update/<version> are program 0's
+    if (!strncmp(sel, "program/", 8)) { char *e; long q = strtol(sel + 8, &e, 10); if (e == sel + 8 || *e != '/' || q < 1 || q > 15) NUP_BAD("bad program in selector \"%s\"", sel); want_prog = (int)q; memmove(sel, e + 1, strlen(e + 1) + 1);
+                                       if (strcmp(sel, "base") && strncmp(sel, "update/", 7)) NUP_BAD("program selector \"%s\" names no base or update", sel); }
     if (!sel[0]) want_kind = -2;   // the highest-version update, else the base
     else if (!strcmp(sel, "base")) want_kind = 0;
     else if (!strncmp(sel, "update/", 7) && sel[7] && strspn(sel + 7, "0123456789") == strlen(sel + 7)) { want_kind = 1; want_ver = (uint32_t)strtoul(sel + 7, NULL, 10); }
@@ -164,6 +168,7 @@ static romfs_img *nup_image_open(const char *spec, char *why, size_t wn) {
         if (kind >= 5) NUP_BAD("package %u: unknown kind %u", i, kind);
         if (nup_u32(p + 0x10) == NUP_NONE) continue;   // no RomFS
         uint64_t tid = nup_u64(p); uint32_t ver = nup_u32(p + 0x14);
+        if (kind < 2 && (int)(tid & 0xF) != want_prog) continue;   // PEANUTS: another program's package
         if (want_kind == -2) { if (kind == 1 && (pick < 0 || toc[o_pk + 0x40 * pick + 0x18] != 1 || ver > best_ver)) { pick = i; best_ver = ver; }
                                else if (kind == 0 && pick < 0) pick = i; }
         else if (kind == want_kind && (want_kind == 0 || (want_kind == 1 && ver == want_ver) || (want_kind == 2 && (aoc >= 0 ? (int)(tid & 0xfff) == aoc : tid == want_tid)))) { pick = i; break; }

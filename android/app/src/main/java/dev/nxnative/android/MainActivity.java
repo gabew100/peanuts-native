@@ -525,6 +525,22 @@ public final class MainActivity extends Activity {
      *  the pickers (android/TESTING.md); --es add_game <folder or .nup> takes Add game's own path instead (gamePicked: all of a folder's games added, Prepare asked); save is the save folder Folders would pick for it (test runs of a play or release app keep away from the user's saves/<id>) */
     private void fromIntent(Intent i) {
         i = gated(i);
+        // PEANUTS: another program of the game asked for (GameActivity.executeProgram, oe::ExecuteProgram): the library's entry of that title ID, started as Play starts
+        // it, with the parameter and the index of the program that asked (startWithDriver: DM_LAUNCH_PARAM, DM_PREV_PROGRAM)
+        String sw = i.getStringExtra("pn_program_switch");
+        if (sw != null) {
+            i.removeExtra("pn_program_switch");
+            // the application's card (its title ID, the program index left out) is the game: program 0 is the card itself, program N is the card's game with
+            // program N's pack (Edition.program); a library entry of that very title ID (a pack added on its own) is taken as it is
+            String appId = sw.length() == 16 ? sw.substring(0, 14) + "00" : sw;
+            Game to = null, app = null;
+            for (Game x : Game.load(this)) { if (x.titleId.equalsIgnoreCase(sw)) to = x; if (x.titleId.equalsIgnoreCase(appId)) app = x; }
+            if (to == null && app != null) to = Edition.program(this, app, sw.toUpperCase(java.util.Locale.ROOT), app.name);
+            if (to == null) { dev.peanuts.ui.Toasts.makeText(this, app == null ? "This game (" + appId + ") is not in the library." : "This part of " + app.name + " (" + sw + ") has no pack yet: prepare the game again.", Toast.LENGTH_LONG).show(); return; }
+            switchParam = i.getStringExtra("pn_launch_param"); switchPrev = i.getIntExtra("pn_prev_program", -1); switchTitle = to.titleId;
+            launch(to);
+            return;
+        }
         if ((settingsPage || settingsGame != null) && (i.hasExtra("game") || i.hasExtra("add_game") || i.hasExtra("ondevice_dump") || i.hasExtra("ondevice_pause"))) page(false);   // these act on Home's cards
         Ondevice.fromIntent(this, i);   // --es ondevice_dump <dump folder> [--ez ondevice_start true] (Ondevice)
         dev.peanuts.ui.BuildsPage.fromIntent(this, i);   // PEANUTS: a build's notification opens the Builds page (dev.peanuts.ui.BuildsPage)
@@ -1621,9 +1637,15 @@ public final class MainActivity extends Activity {
         // PEANUTS end
     }
 
+    private String switchTitle, switchParam; private int switchPrev = -1;   // PEANUTS: fromIntent pn_program_switch
     private void startWithDriver(Game g) {   // PEANUTS: the existing launch continues after the driver choice
         Game.touch(this, g);   // the entry played last is the one kept if the list ever holds this game twice
         Intent intent = new Intent(this, GameActivity.class).putExtra("title_id", g.titleId).putExtra("name", g.name).putExtra("game", g.gameDir).putExtra("pack", g.packDir);
+        if (switchTitle != null && switchTitle.equalsIgnoreCase(g.titleId)) {   // PEANUTS: started by another program (fromIntent pn_program_switch)
+            if (switchParam != null) intent.putExtra("pn_launch_param", switchParam);
+            if (switchPrev >= 0) intent.putExtra("pn_prev_program", switchPrev);
+        }
+        switchTitle = null; switchParam = null; switchPrev = -1;
         if (getIntent().getBooleanExtra("no_pause", false)) intent.putExtra("no_pause", true);
         if (getIntent().getBooleanExtra("show_when_locked", false)) intent.putExtra("show_when_locked", true);   // PEANUTS: a test run over the lock screen (GameActivity, issue #198)
         // PEANUTS begin: the title ID the list holds for this game. A card whose edition switch is on starts program 1 as a game of its own (Edition.forPlay: another

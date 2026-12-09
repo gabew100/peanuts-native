@@ -168,6 +168,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(cmd, "nup")) {
         if (a < argc && !strcmp(argv[a], "--keep-base")) { nximport_set_keep_base(1); a++; }
+        if (a + 1 < argc && !strcmp(argv[a], "--program")) { nximport_set_program(atoi(argv[a + 1])); a += 2; }   // PEANUTS: a multi-program application's program N
         if (a + 3 > argc) return 2;
         const char *out = argv[a], *tid = argv[a + 1]; const char **in = (const char **)argv + a + 2; int n = argc - a - 2;
         t0 = now(); signal(SIGINT, on_int);

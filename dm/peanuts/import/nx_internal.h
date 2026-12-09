@@ -157,6 +157,7 @@ typedef struct NxTitle {
     const NxContainer *c; const NxEntry *meta;
     char name[256], publisher[256];
 } NxTitle;
+extern int nx_program_index, nx_program_max;   // PEANUTS: the program index the CNMT records are taken for (nx_nca.c, nximport_set_program)
 int nx_container_titles(NxContainer *c, NxTitle **out, int *count);   // every CNMT in the container (malloc'd array)
 int nx_title_control(const NxTitle *t, NxNca *control);               // opens the control NCA (-1 none)
 

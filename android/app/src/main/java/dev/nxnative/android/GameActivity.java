@@ -56,6 +56,28 @@ import java.util.Map;
  * Native (libnxlaunch.so → libnxhost.so's C interface); all of it reaches the host instance of this process. Leaving ends the process: the host starts once per process.
  */
 public final class GameActivity extends Activity implements SurfaceHolder.Callback, InputManager.InputDeviceListener {
+    // PEANUTS begin: another program of a multi-program application (hle_oe.c oe::ExecuteProgram, through nxlaunch.c). The host runs one program a process: the
+    // library starts title ID + index (the application's title ID, its low byte the program index) in a new one, with the parameter and this program's index
+    // (MainActivity pn_program_switch: DM_LAUNCH_PARAM, DM_PREV_PROGRAM), and this process ends as the Mods tab's restart ends it. SONIC X SHADOW GENERATIONS'
+    // game select starts Sonic Generations, program 1, this way
+    private static volatile GameActivity current;
+    static void executeProgram(int index, byte[] param) {
+        GameActivity a = current; if (a == null) return;
+        String id = a.getIntent().getStringExtra("title_id"); if (id == null) return;
+        long tid; try { tid = Long.parseUnsignedLong(id, 16); } catch (NumberFormatException e) { return; }
+        String target = String.format(java.util.Locale.ROOT, "%016X", (tid & ~0xFFL) + index);
+        StringBuilder hex = new StringBuilder(); if (param != null) for (byte x : param) hex.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff));
+        android.content.Intent go = new android.content.Intent(a, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pn_program_switch", target)
+                .putExtra("pn_launch_param", hex.toString()).putExtra("pn_prev_program", (int) (tid & 0xFF));
+        android.app.PendingIntent pi = android.app.PendingIntent.getActivity(a, 4712, go, android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_CANCEL_CURRENT);
+        android.app.AlarmManager am = (android.app.AlarmManager) a.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) am.set(android.app.AlarmManager.ELAPSED_REALTIME, android.os.SystemClock.elapsedRealtime() + 800, pi);
+        Native.note("program " + (tid & 0xFF) + " starts program " + index + " (" + target + ", oe::ExecuteProgram)");
+        ExitWatch.stopped();
+        dev.peanuts.launch.PlayTime.stopped(a);
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+    // PEANUTS end
     private static final int KEEP_LOGS = 10;
 
     private TextView overlay;
@@ -95,6 +117,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        current = this;   // PEANUTS: executeProgram (oe::ExecuteProgram, from the host's thread)
         dev.peanuts.ui.GameControls.host(controlsHost = peanutsControls());   // PEANUTS: the stats page's console mode and frame rate cap pop-ups
         peanutsCtl = dev.peanuts.ctl.GameLink.register(this);   // PEANUTS: the same controls for the adb control's game command, from the launcher's process
         fitOrientation();
@@ -1063,6 +1086,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // a program pack (a Switch 2 Edition's program 1): each program index's RomFS for the indexed MountRom (hle_fs.c DM_ROMFS_PROGRAM_<i>; 0 is the game's, "conorig")
             for (Map.Entry<Integer, String> e : pack.romfsProgramPaths(game).entrySet())
                 env.add("DM_ROMFS_PROGRAM_" + e.getKey() + "=" + e.getValue());
+            // PEANUTS: started by another program's oe::ExecuteProgram (executeProgram above, MainActivity pn_program_switch): its parameter and index (hle_oe.c)
+            { String lp = getIntent().getStringExtra("pn_launch_param"); if (lp != null && lp.matches("[0-9a-f]*")) env.add("DM_LAUNCH_PARAM=" + lp);
+              int pp = getIntent().getIntExtra("pn_prev_program", -1); if (pp >= 0 && pp < 16) env.add("DM_PREV_PROGRAM=" + pp); }
             try (java.io.InputStream fin = getAssets().open(GameFonts.ASSET)) {   // the shared-font stand-in (dm/third_party/fonts): the host serves it instead of the phone's own fonts; a DM_FONT_DIR line of the user's comes later and wins
                 File fontDir = new File(getFilesDir(), "fonts");
                 GameFonts.place(fontDir, GameFonts.STANDARD, Streams.readAll(fin));   // PEANUTS: Android 12 (Streams: the same call from API 33)

@@ -79,6 +79,8 @@ void nxhost_fps_decouple_set(int on);
 #pragma weak nxhost_fps_hold60_set
 void nxhost_fps_hold60_set(int on);   // hle_fpslock.c: a steps framework held at one step a frame at the cap of 60, live from the in-game panel   // hle_fpslock.c: sead's controller at the measured rate, live from the in-game panel
 #pragma weak nxhost_text_input_callback
+#pragma weak nxhost_execute_program_callback   // PEANUTS: hle_oe.c, oe::ExecuteProgram
+void nxhost_execute_program_callback(void (*fn)(void *ctx, int index, const void *param, size_t n), void *ctx);
 #pragma weak nxhost_user_select_callback
 #pragma weak nxhost_ctrl_callback
 #pragma weak nxhost_ctrl_state
@@ -242,6 +244,35 @@ static void text_input_setup(JNIEnv *env) {
     nxhost_text_input_callback(text_input, NULL);
 }
 
+// ---- PEANUTS: another program of a multi-program application (nxhost_execute_program_callback, hle_oe.c oe::ExecuteProgram): GameActivity.executeProgram asks the
+// library to start title ID + index with the parameter, then ends this process. Called the way the input box is (a thread of this shim attached for the call) ----
+static jclass g_ep_class; static jmethodID g_ep_call;
+typedef struct { int index; const void *param; size_t n; } ep_req;
+static void *execute_program_thread(void *p) {
+    ep_req *q = p; JNIEnv *env = NULL;
+    JavaVMAttachArgs a = {JNI_VERSION_1_6, "nxprogram", NULL};
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, &a) != JNI_OK) { fprintf(stderr, "[RED] [nxlaunch] ExecuteProgram: cannot attach to the VM\n"); return NULL; }
+    jbyteArray b = (*env)->NewByteArray(env, (jsize)q->n);
+    if (b && q->n) (*env)->SetByteArrayRegion(env, b, 0, (jsize)q->n, (const jbyte *)q->param);
+    (*env)->CallStaticVoidMethod(env, g_ep_class, g_ep_call, (jint)q->index, b);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionDescribe(env); (*env)->ExceptionClear(env); fprintf(stderr, "[RED] [nxlaunch] ExecuteProgram: GameActivity.executeProgram threw\n"); }
+    (*g_vm)->DetachCurrentThread(g_vm);
+    return NULL;
+}
+static void execute_program(void *ctx, int index, const void *param, size_t n) {
+    (void)ctx; ep_req q = {index, param, n > 4096 ? 4096 : n}; pthread_t t;
+    if (pthread_create(&t, NULL, execute_program_thread, &q)) { fprintf(stderr, "[RED] [nxlaunch] ExecuteProgram: cannot start its thread\n"); return; }
+    pthread_join(t, NULL);
+}
+static void execute_program_setup(JNIEnv *env) {
+    if (!nxhost_execute_program_callback) return;
+    jclass k = (*env)->FindClass(env, "dev/nxnative/android/GameActivity");
+    jmethodID m = k ? (*env)->GetStaticMethodID(env, k, "executeProgram", "(I[B)V") : NULL;
+    if (!m || (!g_vm && (*env)->GetJavaVM(env, &g_vm) != JNI_OK)) { (*env)->ExceptionClear(env); fprintf(stderr, "[RED] [nxlaunch] ExecuteProgram: no GameActivity.executeProgram\n"); return; }
+    g_ep_class = (*env)->NewGlobalRef(env, k); g_ep_call = m;
+    nxhost_execute_program_callback(execute_program, NULL);
+}
+
 // ---- The user selector (nxhost_user_select_callback): UserPicker.ask shows the picker on the UI thread and blocks until a user is picked or it is cancelled; called the
 // way the input box is (a thread of this shim attached for the call while the guest thread waits). The names cross as one UTF-8 byte array, one name a line ----
 static jclass g_up_class; static jmethodID g_up_ask;
@@ -357,6 +388,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     fprintf(stderr, "[nxlaunch] hooks: window %s, input %s, lifecycle %s\n", nxhost_set_window ? "yes" : "not in this build", nxhost_input_key ? "yes" : "not in this build",
             nxhost_lifecycle ? "yes" : "not in this build");
     text_input_setup(env);
+    execute_program_setup(env);   // PEANUTS
     user_select_setup(env);
     ctrl_setup(env);
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, HOST_STACK);

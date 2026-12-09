@@ -962,6 +962,10 @@ static void meta_not_nca(const NxContainer *c, const NxEntry *e) {
            others == 0 ? "is there another NCA in the file to try" : others == 1 ? "does the file's other NCA" : "do any of the file's other NCAs");
 }
 
+// PEANUTS: the program of a multi-program application the CNMT records are taken for (a record's id offset, byte 0x37): 0, the application's own program, by
+// default; nximport_set_program picks another (SONIC X SHADOW GENERATIONS: program 1 is Sonic Generations). Before, the first record of each type was taken
+// whatever its program, so a CNMT listing program 1's first could give program 1's NCAs for the base
+int nx_program_index, nx_program_max;   // nx_program_max: the highest program index a base or update CNMT read since names (nximport_write_nup_take adds programs 1 to it)
 int nx_container_titles(NxContainer *c, NxTitle **out, int *count) {
     NxTitle *ts = NULL; int n = 0;
     for (int i = 0; i < c->n; i++) {
@@ -985,6 +989,8 @@ int nx_container_titles(NxContainer *c, NxTitle **out, int *count) {
             const uint8_t *r = b + ro; int ct = r[0x36];
             // a record: the content's SHA-256 (0x20), its NCA id (0x10), its size (6 bytes), its type
             uint64_t sz = 0; for (int q = 5; q >= 0; q--) sz = sz << 8 | r[0x30 + q];
+            if (t.kind != 2 && r[0x37] > nx_program_max && r[0x37] < 16) nx_program_max = r[0x37];
+            if (t.kind != 2 && r[0x37] != nx_program_index) continue;   // PEANUTS: another program's content (an add-on's records are the application's)
             if (ct == 1 && !t.program[0]) { hexid(t.program, r + 0x20); memcpy(t.program_sha, r, 32); t.program_size = sz; }
             else if (ct == 3 && !t.control[0]) { hexid(t.control, r + 0x20); memcpy(t.control_sha, r, 32); t.control_size = sz; }
             else if (ct == 2 && !t.data[0]) { hexid(t.data, r + 0x20); memcpy(t.data_sha, r, 32); t.data_size = sz; }

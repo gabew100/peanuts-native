@@ -6,6 +6,9 @@
 
 // The operation mode is runtime state (the front end can change it: iOS overheat downgrade switches to handheld): the single source is here, taken once from DM_OPMODE at startup, the environment variable is not read again afterwards
 #include <stdatomic.h>
+#include <stdio.h>    // PEANUTS: sscanf (DM_LAUNCH_PARAM)
+#include <string.h>
+#include <unistd.h>   // PEANUTS: sleep (ExecuteProgram waits for the front end to end the process)
 static _Atomic int g_opmode = -1;
 int dm_opmode(void) {
     int m = g_opmode;
@@ -110,13 +113,45 @@ HLE_FORCE("_ZN2nn2oe15EnableRecordingEv", "video recording switch; the host has 
 //   aborts when it gets 0 (The Legend of Zelda: Breath of the Wild 1.9.0); SDK 16 did not check. Report a fixed non-zero ID, used only as an identifier
 HLE_FORCE("_ZN2nn6applet23GetAppletResourceUserIdEv", "applet resource user ID; the host returns a fixed non-zero value", uint64_t, h_applet_Aruid, void) { return 0x80; }
 // Launch parameter (present only when another program launched this one with one; returns bool): the host never passes one
-HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter: none", unsigned, h_oe_PopLaunchParam, size_t *out, void *buf, size_t n) { (void)buf; (void)n; if (out) *out = 0; return 0; }
+// PEANUTS begin: another program of a multi-program application (oe::ExecuteProgram below): the front end starts it in a new process with DM_LAUNCH_PARAM (the
+// parameter the program that started it passed, hex) and DM_PREV_PROGRAM (that program's index). Both are absent for a start from the library
+static _Atomic int g_lp_popped;
+HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter: DM_LAUNCH_PARAM once (another program's ExecuteProgram), else none", unsigned, h_oe_PopLaunchParam, size_t *out, void *buf, size_t n) {
+    if (out) *out = 0;
+    const char *h = getenv("DM_LAUNCH_PARAM");
+    if (!h || !*h || atomic_exchange(&g_lp_popped, 1)) return 0;
+    size_t len = strlen(h) / 2, k = 0;
+    for (; k < len && k < n && buf; k++) { unsigned v; if (sscanf(h + 2 * k, "%2x", &v) != 1) break; ((unsigned char *)buf)[k] = (unsigned char)v; }
+    if (out) *out = k;
+    LOG("oe::TryPopLaunchParameter: %zu of %zu bytes of the launch parameter (DM_LAUNCH_PARAM)", k, len);
+    return 1;
+}
+// PEANUTS end
 // Tears of the Kingdom (SDK 20.5.22): the index of the program that launched this one in a multi-program application. The SDK asks the applet proxy, which the host never opens
 // (null read in applet::GetPreviousProgramIndex right after the window setup); -1 = launched from the home menu
-HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index: launched from HOME, -1", int, h_oe_PrevProgram, void) { return -1; }
+HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index: DM_PREV_PROGRAM (another program's ExecuteProgram), else launched from HOME, -1", int, h_oe_PrevProgram, void) { const char *e = getenv("DM_PREV_PROGRAM"); return e && *e ? atoi(e) : -1; }   // PEANUTS: DM_PREV_PROGRAM
 // Launch another program of a multi-program application (Octopath Traveler 0 imports it); on hardware it does not return. The host has only this program: logged, and the game carries on
-HLE_FORCE_BIG("_ZN2nn2oe14ExecuteProgramEiPKvm", "launch another program of the application: the host runs only this one (logged)", void, h_oe_ExecProgram, int index, const void *param, size_t n) {   // PEANUTS: on the big host stack, as it logs (Resident Evil 4 crashed going to Home: the log line ran a game thread off its stack)
-    (void)param; LOG("[RED] oe::ExecuteProgram(%d, %zu bytes of parameters): the host runs only this program; the game carries on", index, n);
+// PEANUTS: the front end's way to start another program (Android: nxlaunch.c, GameActivity.executeProgram: the library starts title ID + index in a new process with
+// DM_LAUNCH_PARAM / DM_PREV_PROGRAM, and this process ends). Without one the call is logged and the game carries on, as before
+typedef void (*nxhost_execute_program_fn)(void *ctx, int index, const void *param, size_t n);
+static nxhost_execute_program_fn _Atomic g_ep_fn; static void *_Atomic g_ep_ctx;
+void nxhost_execute_program_callback(nxhost_execute_program_fn fn, void *ctx);
+__attribute__((visibility("default"))) void nxhost_execute_program_callback(nxhost_execute_program_fn fn, void *ctx) { atomic_store(&g_ep_ctx, ctx); atomic_store(&g_ep_fn, fn); }
+// PEANUTS: hle_svc.c ExitProcess of program N > 0: program 0 started again through the front end (no parameter). 1 when asked (the process is to end), 0 when there is no front end
+int dm_program_return(int index);
+int dm_program_return(int index) {
+    nxhost_execute_program_fn fn = atomic_load(&g_ep_fn);
+    if (!fn) return 0;
+    LOG("ExitProcess of program %s: the front end starts program %d again; this process ends", getenv("DM_PROGRAM_ID") ? getenv("DM_PROGRAM_ID") : "(profile)", index);
+    fn(atomic_load(&g_ep_ctx), index, NULL, 0);
+    return 1;
+}
+HLE_FORCE_BIG("_ZN2nn2oe14ExecuteProgramEiPKvm", "launch another program of the application: the front end starts it (nxhost_execute_program_callback), else logged", void, h_oe_ExecProgram, int index, const void *param, size_t n) {   // PEANUTS: on the big host stack, as it logs (Resident Evil 4 crashed going to Home: the log line ran a game thread off its stack)
+    nxhost_execute_program_fn fn = atomic_load(&g_ep_fn);
+    if (!fn || index < 0 || index > 15) { (void)param; LOG("[RED] oe::ExecuteProgram(%d, %zu bytes of parameters): the host runs only this program; the game carries on", index, n); return; }
+    LOG("oe::ExecuteProgram(%d, %zu bytes of parameters): the front end starts program %d; this process ends", index, n, index);
+    fn(atomic_load(&g_ep_ctx), index, param, n);
+    for (;;) sleep(1);   // as on the console the call does not return: the front end ends this process
 }
 HLE_FORCE("_ZN2nn2oe16DisableRecordingEv", "video recording switch; the host has no system recording", void, h_oe_DisableRec, void) {}
 // Silence the game's sound in system video captures (through am; FINAL FANTASY RESONANCE imports both): the host records nothing

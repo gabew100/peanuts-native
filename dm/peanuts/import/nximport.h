@@ -63,6 +63,7 @@ NXIMPORT_API void nximport_set_threads(int n);
 // (Yoshi's Crafted World: one 5.6 GB .pak, 10.6 GiB with the base, 5.3 GiB without). on != 0 keeps the base package (to play version 0 from the .nup).
 // Set before nximport_write_nup.
 NXIMPORT_API void nximport_set_keep_base(int on);
+NXIMPORT_API void nximport_set_program(int index);   // PEANUTS: import program N (1-15) of a multi-program application, written as title ID + N; 0 the application's own
 // Stop: on != 0 makes a running nximport_write_nup end within about a second with -1 ("the import was stopped"), its partial output and temporary files
 // removed; any thread may call it. The flag is cleared when that import returns, and by on = 0 (a caller sets that before an import starts, so a Stop
 // meant for an earlier one does not stop it).
