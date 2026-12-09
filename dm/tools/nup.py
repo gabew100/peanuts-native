@@ -108,8 +108,10 @@ class Package:
 
     @property
     def program(self):
-        """PEANUTS: the program index of a base or update package (its title ID's low nibble: a multi-program application's program N is title ID + N), 0 else"""
-        return self.title_id & 0xF if self.kind in (BASE, UPDATE) else 0
+        """PEANUTS: the program index of a base or update package (its title ID's low nibble: a multi-program application's program N is title ID + N), 0 else.
+        The file's own program, the lowest among its base and update packages, is 0: a .nup of one program alone (nximport_cli nup --program n) reads as a game"""
+        n = self.title_id & 0xF
+        return n if self.kind in (BASE, UPDATE) and n != getattr(self, 'own', 0) else 0
 
     @property
     def selector(self):
@@ -169,7 +171,10 @@ class Nup:
             if root >= nd or any(d != NONE and d >= nd for d in (exe, rom)): raise Error(f'{path}: package {i} names a directory out of range')
             if moff and (moff < toc_off + toc_size or moff + msize > fsize): raise Error(f'{path}: package {i} meta block out of bounds')
             self.packages.append(Package(i, tid, root, exe, rom, ver, kind, pflags))
-        if sum(p.kind == BASE for p in self.packages) > 1: raise Error(f'{path}: more than one base package')
+        own = min((p.title_id & 0xF for p in self.packages if p.kind in (BASE, UPDATE)), default=0)   # PEANUTS: the file's own program (Package.program)
+        for p in self.packages: p.own = own
+        bases = [p.program for p in self.packages if p.kind == BASE]
+        if len(bases) != len(set(bases)): raise Error(f'{path}: more than one base package' + (' of one program' if len(set(bases)) > 1 else ''))
         self._check_dirs(); self._check_files(); self._check_tree()
 
     # ---- checks (SPEC §6.1) ----

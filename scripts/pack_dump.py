@@ -149,10 +149,11 @@ def nup_scan(path):
     code = [p for p in base + sorted((p for p in n.packages if p.kind == nup.UPDATE and not p.program), key=lambda p: -p.version) if p.exefs != nup.NONE and (pkg(p) / 'exefs/main.npdm').is_file()]
     if not code: raise Error(f'{path}: no package with exefs/main.npdm (neither the base nor an update)')
     app = program_id(pkg(code[0]) / 'exefs/main.npdm')
-    # PEANUTS: program N (1-15) of a multi-program application, imported as a title of its own (nximport_cli nup --program N: the application's title ID + N)
-    if app & 0xFFF and not (app & 0xFF0 == 0 and 0 < app & 0xF): raise Error(f'{path}: base program ID {app:016X} is not a base title ID or a program 1-15 of one')
-    app0 = app & ~0xFF   # the application: its add-ons' title IDs are the application's
-    vers = {p.version: pkg(p) for p in n.packages if p.kind == nup.UPDATE and not p.program}   # PEANUTS: program 0's
+    # a NUP file holds one program: the game (program 0), or one program of a multi-program application (nximport_cli nup --program n, Hotline Miami
+    # Collection's games), whose main.npdm carries the program ID (the application's with n in its low byte), as a dump folder's program n does
+    if app & 0xF00: raise Error(f'{path}: base program ID {app:016X} is not a base title ID')
+    app0 = app & ~0xFF   # PEANUTS: the application: its add-ons' title IDs are the application's
+    vers = {p.version: pkg(p) for p in n.packages if p.kind == nup.UPDATE and not p.program}   # PEANUTS: program 0's (another program's are program_dir's)
     if not any(p.romfs != nup.NONE for p in n.packages if p.kind in (nup.BASE, nup.UPDATE)): raise Error(f'{path}: no RomFS in the base or an update')
     dlc = {}
     for p in n.packages:

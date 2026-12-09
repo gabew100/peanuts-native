@@ -67,7 +67,8 @@ final class Nup {
         }
 
         /** PEANUTS: the program of a base or update package: its title ID's low nibble (program N of a multi-program application is title ID + N; NUP.md, Programs) */
-        int program() { return kind == BASE || kind == UPDATE ? (int) (titleId & 0xF) : 0; }
+        int own;   // PEANUTS: the file's own program, the lowest among its base and update packages (open): a .nup of one program alone reads as a game
+        int program() { int n = (int) (titleId & 0xF); return (kind == BASE || kind == UPDATE) && n != own ? n : 0; }
 
         /** This package's selector: base, update/&lt;version&gt;, addon/&lt;title ID, lower case&gt;, program/&lt;n&gt;/ before another program's (null for another kind) */
         String selector() {
@@ -313,7 +314,6 @@ final class Nup {
             if (dirs > tocSize / 0x18 || files > tocSize / 0x50 || kidsEnd > tocSize || poolOff < kidsEnd || poolOff + poolSize > tocSize)
                 throw new IOException(f.getName() + ": the TOC's tables do not fit in it");
             List<Pkg> pk = new ArrayList<>();
-            int bases = 0;
             for (int i = 0; i < pkgCount; i++) {
                 int o = 0x30 + 0x40 * i;
                 int kind = head[o + 0x18] & 0xff;
@@ -324,10 +324,17 @@ final class Nup {
                 if (p.rootDir == NONE) throw new IOException(f.getName() + ": package " + i + " has no root");
                 long mo = u64(head, o + 0x20), ms = u32(head, o + 0x28);
                 if (mo != 0 && ms != 0 && ms <= META_MAX && mo + ms <= len) { p.metaOffset = mo; p.metaSize = ms; }   // a block that doesn't fit is just ignored, it's only used for display
-                if (kind == BASE && (p.titleId & 0xF) == 0) bases++;   // PEANUTS: another program's base is its own
                 pk.add(p);
             }
-            if (bases > 1) throw new IOException(f.getName() + " has " + bases + " base packages");
+            int own = 15;   // PEANUTS: the file's own program (Pkg.own), and one base package a program
+            for (Pkg p : pk) if (p.kind == BASE || p.kind == UPDATE) own = Math.min(own, (int) (p.titleId & 0xF));
+            boolean[] based = new boolean[16];
+            for (Pkg p : pk) {
+                p.own = own;
+                if (p.kind != BASE) continue;
+                if (based[p.program()]) throw new IOException(f.getName() + " has more than one base package of program " + p.program());
+                based[p.program()] = true;
+            }
             return new Nup(f, r.key, len, tocOff, tocSize, blob, dirs, files, poolOff, poolSize, pk);
         }
     }
